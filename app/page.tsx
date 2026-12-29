@@ -332,19 +332,40 @@ const sheetNameToTime = (name: string): number => {
   return Date.UTC(year, month - 1, day);
 };
 
-const pickLatestSheet = (workbook: XLSX.WorkBook): string => {
-  const dated = workbook.SheetNames.filter(
-    (name) => sheetNameToTime(name) >= 0
-  ).sort((a, b) => sheetNameToTime(b) - sheetNameToTime(a));
+const findSheet = (
+  workbook: XLSX.WorkBook,
+  headers: [number, string][] // [ลำดับคอลัมน์ A=0, คำในหัวตาราง]
+): string => {
+  const clean = (v: unknown) =>
+    String(v ?? "").toLowerCase().replace(/[\s.]/g, "");
 
-  if (dated.length > 0) return dated[0];
+  const matches = workbook.SheetNames.filter((name) => {
+    const ws = workbook.Sheets[name];
 
-  return (
-    workbook.SheetNames.find(
-      (_name, index) =>
-        (workbook.Workbook?.Sheets?.[index]?.Hidden ?? 0) === 0
-    ) ?? workbook.SheetNames[0]
-  );
+    return headers.every(([c, word]) =>
+      Array.from({ length: 15 }, (_, r) =>
+        clean(ws[XLSX.utils.encode_cell({ r, c })]?.v)
+      ).some((text) => text.includes(clean(word)))
+    );
+  });
+
+  // เอาชีตที่ไม่ได้ซ่อนก่อน
+  const visible = matches.filter((name) => {
+    const i = workbook.SheetNames.indexOf(name);
+    return (workbook.Workbook?.Sheets?.[i]?.Hidden ?? 0) === 0;
+  });
+  const list = visible.length > 0 ? visible : matches;
+
+  if (list.length === 0) {
+    throw new Error(
+      `ไม่พบชีตที่หัวตารางตรงกับฟอร์ม (ชีตที่มี: ${workbook.SheetNames.join(", ")})`
+    );
+  }
+
+  // มีหลายชีต: เอาวันที่ล่าสุด ถ้าไม่มีวันที่เอาชีตขวาสุด
+  return [...list]
+    .reverse()
+    .sort((a, b) => sheetNameToTime(b) - sheetNameToTime(a))[0];
 };
 // =========================
 // ค่าเบี้ยประกันตามแผน
@@ -1265,7 +1286,7 @@ const handleInFileUpload = (
         cellDates: true,
       });
 
-      const firstSheetName = pickLatestSheet(workbook);
+      const firstSheetName = findSheet(workbook, [[2, "Emp. Code"], [8, "ID CARD"]]);
       setInFileName(`${file.name} (ชีต: ${firstSheetName})`);
       const worksheet = workbook.Sheets[firstSheetName];
 
@@ -1931,7 +1952,7 @@ const handleOutFileUpload = (
 
               // เลือกชีตที่ชื่อเป็นวันที่ล่าสุด
       // ถ้าไม่มีชีตไหนชื่อเป็นวันที่ ใช้ชีตแรก
-      const outSheetName = pickLatestSheet(workbook);
+      const outSheetName = findSheet(workbook, [[1, "รหัสพนักงาน"], [5, "มีผล"]]);
 setOutFileName(`${file.name} (ชีต: ${outSheetName})`);
 
       log(
@@ -2785,7 +2806,7 @@ const handleInsuranceFileUpload = (
         cellDates: true,
       });
 
-       const firstSheetName = pickLatestSheet(workbook);
+      const firstSheetName = findSheet(workbook, [[2, "รหัสพนักงาน"], [20, "มีผลบังคับ"]]);
        setInsuranceFileName(`${file.name} (ชีต: ${firstSheetName})`);
 
       log("ชีตที่อ่าน (ประกันส่งกลับ):", JSON.stringify(firstSheetName));
