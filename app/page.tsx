@@ -7,9 +7,13 @@ import {
 } from "react";
 import * as XLSX from "xlsx";
 import { supabase } from "@/lib/supabase";
+const IS_DEV = process.env.NODE_ENV !== "production";
+const log: (...args: unknown[]) => void = IS_DEV
+  ? console.log.bind(console)
+  : () => {};
 
 type Employee = {
-  id?: string
+    id?: string;
   employee_key: string | null;
 
   employee_code: string;
@@ -228,16 +232,15 @@ function calculateEffectiveDate(
 // ประเภทปีประกัน
 // ดูจากวันที่มีผลประกัน
 // =========================
+// วันเริ่มปีกรมธรรม์ ปีหน้าแก้ที่บรรทัดนี้บรรทัดเดียว
+const POLICY_YEAR_START = "2026-01-01";
+
 function getInsuranceType(effectiveDate: string | null): string {
   if (!effectiveDate) return "";
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(effectiveDate)) return "";
 
-  const [year, month, day] = effectiveDate.split("-").map(Number);
-
-  if (!year || !month || !day) return "";
-
-  return year < 2026 || (year === 2026 && month === 1 && day === 1)
-    ? "เต็มปี"
-    : "ไม่เต็มปี";
+  // รูปแบบ YYYY-MM-DD เทียบเป็นข้อความได้ตรงๆ
+  return effectiveDate <= POLICY_YEAR_START ? "เต็มปี" : "ไม่เต็มปี";
 }
 // =========================
 // สร้างชื่อสำหรับ Match
@@ -329,6 +332,20 @@ const sheetNameToTime = (name: string): number => {
   return Date.UTC(year, month - 1, day);
 };
 
+const pickLatestSheet = (workbook: XLSX.WorkBook): string => {
+  const dated = workbook.SheetNames.filter(
+    (name) => sheetNameToTime(name) >= 0
+  ).sort((a, b) => sheetNameToTime(b) - sheetNameToTime(a));
+
+  if (dated.length > 0) return dated[0];
+
+  return (
+    workbook.SheetNames.find(
+      (_name, index) =>
+        (workbook.Workbook?.Sheets?.[index]?.Hidden ?? 0) === 0
+    ) ?? workbook.SheetNames[0]
+  );
+};
 // =========================
 // ค่าเบี้ยประกันตามแผน
 // =========================
@@ -342,40 +359,35 @@ const planPremium: Record<number, number> = {
 // =========================
 // คำนวณจำนวนวันที่มีประกัน
 // =========================
+const toUtcDay = (s: string) => {
+  const [y, m, d] = s.split("-").map(Number);
+  return Date.UTC(y, m - 1, d);
+};
+
 const calculateDays = (
   effectiveDate: string | null,
   resignationDate: string | null
 ) => {
   if (!effectiveDate) return 0;
 
-  const start = new Date(effectiveDate);
+  const start = toUtcDay(effectiveDate);
 
-  const end = resignationDate
-    ? new Date(resignationDate)
-    : new Date();
-
-  if (isNaN(start.getTime()) || isNaN(end.getTime())) {
-    return 0;
+  let end: number;
+  if (resignationDate) {
+    end = toUtcDay(resignationDate);
+  } else {
+    // วันนี้ตามเวลาเครื่อง ตัดเวลาทิ้ง
+    const now = new Date();
+    end = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
   }
 
-  const diffTime = end.getTime() - start.getTime();
+  if (isNaN(start) || isNaN(end)) return 0;
 
-  const diffDays = Math.floor(
-    diffTime / (1000 * 60 * 60 * 24)
-  );
-
-  return Math.max(diffDays, 0);
+  return Math.max(Math.floor((end - start) / 86400000), 0);
 };
 
 
-// =========================
-// ชื่อพนักงานเต็ม
-// =========================
-const getEmployeeFullName = (employee: Employee) => {
-  return `${employee.title}${employee.first_name} ${employee.last_name}`
-    .replace(/\s+/g, " ")
-    .trim();
-};
+
 // =========================
 // ฟังก์ชันจับคู่พนักงานกลาง
 // ใช้ร่วมกันใน แจ้งเข้า / แจ้งออก / ประกันส่งกลับ
@@ -639,6 +651,7 @@ const [inChanged, setInChanged] = useState<{ emp: Employee; db: Employee }[]>([]
   const [employeeSearchInput, setEmployeeSearchInput] = useState("");
   const [employeeSearchTerm, setEmployeeSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState("ทั้งหมด");
+    const [visibleCount, setVisibleCount] = useState(300);
   // =========================
 // สรุป Claims แบบรวดเร็ว
 // =========================
@@ -770,7 +783,7 @@ try {
   const claimData =
     await loadAllClaims();
 
-  console.log(
+  log(
     "โหลด Claims สำเร็จ:",
     claimData.length
   );
@@ -800,16 +813,14 @@ try {
 ) => {
   const file = event.target.files?.[0];
 
-  console.log("📂 FILE ที่เลือก:", file);
+  log("📂 FILE ที่เลือก:", file);
 
-  console.log("VERSION: merge-v3");
+  log("VERSION: merge-v3");
 
   if (!file) {
-    console.log("❌ ไม่มีไฟล์ถูกเลือก");
+    log("❌ ไม่มีไฟล์ถูกเลือก");
     return;
   }
-
-  setFileName(file.name);
 
   setFileName(file.name);
   setError("");
@@ -844,7 +855,7 @@ try {
       // ตัดขอบเขตชีตให้เหลือเฉพาะแถวที่มีข้อมูลจริง
       // (กันไฟล์ที่ format ลากยาวเป็นหมื่นแถว ทำให้หน้าเว็บค้าง)
       const originalRef = worksheet["!ref"];
-      console.log("ขอบเขตชีตเดิม:", originalRef);
+      log("ขอบเขตชีตเดิม:", originalRef);
 
       if (originalRef) {
         const range = XLSX.utils.decode_range(originalRef);
@@ -871,7 +882,7 @@ try {
         worksheet["!ref"] = XLSX.utils.encode_range(range);
       }
 
-      console.log("ขอบเขตชีตหลังตัด:", worksheet["!ref"]);
+      log("ขอบเขตชีตหลังตัด:", worksheet["!ref"]);
       
       const rows = XLSX.utils.sheet_to_json<any[]>(worksheet, {
         header: 1,
@@ -900,12 +911,12 @@ for (const r of dataRows) {
   const v = String(r[17] ?? "").trim() || "(ว่าง)";
   sCount[v] = (sCount[v] ?? 0) + 1;
 }
-console.log(
+log(
   "คอลัมน์ S ค่าที่พบ:",
   JSON.stringify(Object.entries(sCount).sort((a, b) => b[1] - a[1]).slice(0, 15))
 );
 
-console.log(
+log(
   "ตัวอย่างแถวที่ S หรือ T ไม่ว่าง:",
   JSON.stringify(
     dataRows
@@ -915,7 +926,7 @@ console.log(
   )
 );
 
-console.log(
+log(
   "ตัวอย่างคนซ้ำ [รหัส, วันเริ่มงาน K, วันมีผล L, S, T]:",
   JSON.stringify(
     dataRows
@@ -923,7 +934,7 @@ console.log(
       .map((r) => [r[2], r[4], String(r[9]), String(r[10]), String(r[17]), String(r[18])])
   )
 );
-      console.log(
+      log(
   "แถวตัวอย่างไฟล์ตั้งต้น:",
   JSON.stringify(
     dataRows.slice(0, 3).map((r) =>
@@ -1018,7 +1029,7 @@ const mappedEmployees: Employee[] = dataRows
 // ให้เหลือพนักงาน 1 คน
 // =========================
 // ตัวอย่างคอลัมน์ 17-30 ของคนที่ลาออก (ใช้หาว่าวันที่ลาออกอยู่คอลัมน์ไหน)
-console.log(
+log(
   "ตัวอย่างคอลัมน์ 17-30 ของคนที่ลาออก:",
   JSON.stringify(
     dataRows
@@ -1114,9 +1125,9 @@ mappedEmployees.forEach((employee, i) => {
   eMeta.set(idCard, winnerMeta);
 });
 
-console.log("แถวซ้ำที่ถูกรวม:", JSON.stringify(mergedDuplicates));
+log("แถวซ้ำที่ถูกรวม:", JSON.stringify(mergedDuplicates));
 if (skippedNoId.length > 0) {
-  console.warn("ข้ามพนักงานที่ไม่มีเลขบัตร:", skippedNoId);
+  log("ข้ามพนักงานที่ไม่มีเลขบัตร:", skippedNoId);
   setError(
     `ข้ามพนักงานที่ไม่มีเลขบัตร ${skippedNoId.length} คน: ` +
       skippedNoId
@@ -1128,11 +1139,11 @@ if (skippedNoId.length > 0) {
 
 const uniqueEmployees =
   Array.from(employeeMap.values());
-  console.log(
+  log(
   "ลาออกแต่ไม่มีวันที่:",
   uniqueEmployees.filter((e) => e.status === "ลาออก" && !e.resignation_date).length
 );
-console.log(
+log(
   "ตัวอย่างวันที่ลาออก:",
   JSON.stringify(
     uniqueEmployees
@@ -1141,7 +1152,7 @@ console.log(
       .map((e) => [e.employee_code, e.first_name, e.resignation_date])
   )
 );
-  console.log(
+  log(
   "🔎 ตรวจ effective_date / insurance_type:",
   uniqueEmployees.slice(0, 20).map((employee) => ({
     name: `${employee.first_name} ${employee.last_name}`,
@@ -1152,30 +1163,22 @@ console.log(
   }))
 );
 
-const resignedCount = uniqueEmployees.filter(
-  (employee) => employee.status === "ลาออก"
-).length;
 
-const workingCount = uniqueEmployees.filter(
-  (employee) => employee.status === "มีผลประกัน"
-).length;
-
-
-console.log(
+log(
   "🔴 จำนวนคนที่เป็นลาออก:",
   uniqueEmployees.filter(
     (employee) => employee.status === "ลาออก"
   ).length
 );
 
-console.log(
+log(
   "🟢 จำนวนคนที่เป็นมีผลประกัน:",
   uniqueEmployees.filter(
     (employee) => employee.status === "มีผลประกัน"
   ).length
 );
 
-console.log(
+log(
   "🔴 ตัวอย่างข้อมูลคนที่ถูกมองว่าลาออก:",
   uniqueEmployees
     .filter(
@@ -1184,18 +1187,18 @@ console.log(
     .slice(0, 20)
 );
 
-console.log(
+log(
   "จำนวนแถวในไฟล์:",
   mappedEmployees.length
 );
 
-console.log(
+log(
   "จำนวนพนักงานหลังรวม:",
   uniqueEmployees.length
 );
 setEmployees(uniqueEmployees);
 setRowCount(uniqueEmployees.length);
-console.log("ตัวอย่างพนักงานหลัง mapping:", JSON.stringify(uniqueEmployees.slice(0, 3), null, 2));
+log("ตัวอย่างพนักงานหลัง mapping:", JSON.stringify(uniqueEmployees.slice(0, 3), null, 2));
 
 
     } catch (err) {
@@ -1234,7 +1237,7 @@ const handleInFileUpload = (
 
   if (!file) return;
 
-  console.log("📄 ไฟล์แจ้งเข้า:", file.name);
+  log("📄 ไฟล์แจ้งเข้า:", file.name);
 
   setInFileName(file.name);
   setInChanged([]);
@@ -1262,11 +1265,8 @@ const handleInFileUpload = (
         cellDates: true,
       });
 
-            const firstSheetName =
-        workbook.SheetNames.find(
-          (_name, index) =>
-            (workbook.Workbook?.Sheets?.[index]?.Hidden ?? 0) === 0
-        ) ?? workbook.SheetNames[0];
+      const firstSheetName = pickLatestSheet(workbook);
+      setInFileName(`${file.name} (ชีต: ${firstSheetName})`);
       const worksheet = workbook.Sheets[firstSheetName];
 
       const rows = XLSX.utils.sheet_to_json<any[]>(worksheet, {
@@ -1274,8 +1274,8 @@ const handleInFileUpload = (
         defval: "",
       });
 
-      console.log("========== ไฟล์แจ้งเข้า ==========");
-      console.log("ข้อมูลทั้งหมด:", rows);
+      log("========== ไฟล์แจ้งเข้า ==========");
+      log("ข้อมูลทั้งหมด:", rows);
 
  const dataRows = rows
   .slice(9)
@@ -1290,7 +1290,7 @@ const handleInFileUpload = (
     );
   });
 
-      console.log(
+      log(
         "จำนวนข้อมูลแจ้งเข้า:",
         dataRows.length
       );
@@ -1405,7 +1405,7 @@ const effectiveDate: string | null = null;
           };
         });
 
-      console.log(
+      log(
         "ข้อมูลแจ้งเข้าที่ Mapping แล้ว:",
         mappedEmployees
       );
@@ -1430,7 +1430,7 @@ const dbCodes = new Set(
 );
 
 // Log ตรวจสอบ (ใช้ JSON.stringify เพื่อให้ Safari แสดงข้อความจริง)
-console.log(
+log(
   "ผลตรวจ:",
   JSON.stringify(
     {
@@ -1456,7 +1456,7 @@ console.log(
     2
   )
 );
-console.log(
+log(
   "รหัสที่ไม่ตรงกับ DB:",
   JSON.stringify(
     mappedEmployees
@@ -1502,12 +1502,12 @@ for (const emp of mappedEmployees) {
   } else if (seenIds.has(id)) {
     needReview.push({ emp, reason: "เลขบัตรซ้ำกันเองในไฟล์" });
   } else {
-    newEmployees.push(emp);
-    seenIds.add(id);
+     newEmployees.push(emp);
+     seenIds.add(id);
   }
 }
 
-console.log(
+log(
   "สรุป:",
   JSON.stringify({
     new: newEmployees.length,
@@ -1516,7 +1516,7 @@ console.log(
     changed: changedList.length,
   })
 );
-console.log(
+log(
   "ต้องตรวจ:",
   JSON.stringify(
     needReview.map((r) => [r.emp.employee_code, r.emp.first_name, r.reason])
@@ -1526,7 +1526,7 @@ console.log(
 setInNewEmployees(newEmployees);
 setInChanged(changedList);
 
-console.log(
+log(
   "รหัสเปลี่ยน:",
   JSON.stringify(
     changedList.map((c) => [
@@ -1575,21 +1575,21 @@ setInDuplicateCount(duplicateEmployees.length);
 // เพิ่มเฉพาะพนักงานใหม่
 // =========================
 const handleImportInToSupabase = async () => {
-  console.log("🔥🔥🔥 HANDLE IMPORT IN ถูกเรียกแล้ว");
+  log("🔥🔥🔥 HANDLE IMPORT IN ถูกเรียกแล้ว");
 
-  console.log(
+  log(
     "inPreview:",
     inPreview.length
   );
 
-  console.log("🔥 กดปุ่มบันทึกแจ้งเข้าแล้ว");
+  log("🔥 กดปุ่มบันทึกแจ้งเข้าแล้ว");
 
-  console.log(
+  log(
     "จำนวน inPreview:",
     inPreview.length
   );
 
-  console.log(
+  log(
   "📌 เริ่มกระบวนการบันทึกแจ้งเข้า"
 );
 
@@ -1646,7 +1646,7 @@ const masterEmployee =
   }
 }
 
-console.log(
+log(
   "📅 เติมวันที่เริ่มงานจากแจ้งเข้า:",
   updatedEmploymentCount,
   "คน"
@@ -1719,30 +1719,30 @@ if (updatedChangedCount > 0) {
   setInChanged([]);
 }
 
-console.log("🔁 อัปเดตรหัสเปลี่ยน/กลับเข้าทำงาน:", updatedChangedCount, "คน");
+log("🔁 อัปเดตรหัสเปลี่ยน/กลับเข้าทำงาน:", updatedChangedCount, "คน");
 
-console.log(
+log(
   "📥 จำนวนพนักงานใหม่ที่จะบันทึก:",
   newEmployees.length
 );
  // ==========================================
 // DEBUG
 // ==========================================
-console.log(
+log(
   "========== DEBUG แจ้งเข้า =========="
 );
 
-console.log(
+log(
   "จำนวนพนักงานใหม่ที่จะบันทึก:",
   newEmployees.length
 );
 
-console.log(
+log(
   "ตัวอย่างพนักงานใหม่:",
   newEmployees.slice(0, 3)
 );
 
-console.log(
+log(
   "===================================="
 );
 // ==========================================
@@ -1750,7 +1750,7 @@ console.log(
 // ==========================================
 if (newEmployees.length === 0) {
 
-  console.log(
+  log(
     "ℹ️ ไม่มีพนักงานใหม่ ไม่ต้องเพิ่มข้อมูล"
   );
 
@@ -1771,7 +1771,7 @@ if (newEmployees.length === 0) {
     // ==========================================
 // Insert เฉพาะคนใหม่
 // ==========================================
-console.log(
+log(
   "🚀 กำลังจะ Insert เข้า Supabase:",
   newEmployees.length,
   "รายการ"
@@ -1793,7 +1793,7 @@ for (
       i + chunkSize
     );
 
-  console.log(
+  log(
     "กำลัง Insert:",
     chunk.length,
     "รายการ"
@@ -1823,7 +1823,7 @@ for (
     // ==========================================
     // โหลดข้อมูลใหม่
     // ==========================================
-    console.log(
+    log(
       "4️⃣ Insert สำเร็จ กำลังโหลดข้อมูลใหม่..."
     );
 
@@ -1853,7 +1853,7 @@ for (
     setInNewCount(null);
     setInDuplicateCount(null);
 
-    console.log(
+    log(
       "✅ แจ้งเข้าสำเร็จ:",
       totalImported
     );
@@ -1875,7 +1875,7 @@ for (
 
     setIsInImporting(false);
 
-    console.log(
+    log(
       "🏁 จบการทำงานแจ้งเข้า"
     );
   }
@@ -1931,12 +1931,10 @@ const handleOutFileUpload = (
 
               // เลือกชีตที่ชื่อเป็นวันที่ล่าสุด
       // ถ้าไม่มีชีตไหนชื่อเป็นวันที่ ใช้ชีตแรก
-      const outSheetName =
-        [...workbook.SheetNames].sort(
-          (a, b) => sheetNameToTime(b) - sheetNameToTime(a)
-        )[0] ?? workbook.SheetNames[0];
+      const outSheetName = pickLatestSheet(workbook);
+setOutFileName(`${file.name} (ชีต: ${outSheetName})`);
 
-      console.log(
+      log(
         "ชีตทั้งหมดในไฟล์แจ้งออก:",
         JSON.stringify(
           workbook.SheetNames.map((name, index) => [
@@ -1946,7 +1944,7 @@ const handleOutFileUpload = (
         )
       );
 
-      console.log("ชีตที่อ่าน (แจ้งออก):", JSON.stringify(outSheetName));
+      log("ชีตที่อ่าน (แจ้งออก):", JSON.stringify(outSheetName));
 
       const worksheet = workbook.Sheets[outSheetName];
 
@@ -1959,11 +1957,11 @@ const handleOutFileUpload = (
           }
         );
 
-      console.log(
+      log(
         "========== แจ้งออก =========="
       );
 
-      console.log(
+      log(
         "ข้อมูลทั้งหมด:",
         rows
       );
@@ -2047,7 +2045,7 @@ const handleOutFileUpload = (
 
           });
 
-      console.log(
+      log(
         "ข้อมูลแจ้งออกหลัง Mapping:",
         mappedRows
       );
@@ -2062,7 +2060,7 @@ const handleOutFileUpload = (
         return { row, by: m.by, warning: m.warning, db: m.employee };
       });
 
-      console.log(
+      log(
         "แจ้งออก ตรวจเทียบ DB:",
         JSON.stringify({
           total: outCheck.length,
@@ -2075,7 +2073,7 @@ const handleOutFileUpload = (
         })
       );
 
-      console.log(
+      log(
         "แจ้งออก ที่ต้องตรวจ:",
         JSON.stringify(
           outCheck
@@ -2161,7 +2159,7 @@ const handleOutFileUpload = (
         }
       }
 
-      console.log(
+      log(
         "แจ้งออก แยกกลุ่ม:",
         JSON.stringify({
           ok: okRows.length,
@@ -2169,7 +2167,7 @@ const handleOutFileUpload = (
         })
       );
 
-      console.log(
+      log(
         "แจ้งออก รายกลุ่ม:",
         JSON.stringify(
           problemRows.reduce<Record<string, number>>((acc, p) => {
@@ -2252,73 +2250,68 @@ const handleImportOutToSupabase =
       const notFoundEmployees:
         string[] = [];
 
+            // ==========================================
+      // วนข้อมูลแจ้งออก: เตรียมรายการก่อน
       // ==========================================
-      // วนข้อมูลแจ้งออก
-      // ==========================================
-      for (
-        const row of outPreview
-      ) {
+      const updates: {
+        id: string;
+        code: string;
+        payload: Record<string, any>;
+      }[] = [];
 
+      for (const row of outPreview) {
         const employeeCode = normCode(row.employee_code);
 
-            // จับคู่ด้วย findEmployee เอาเฉพาะรหัสตรง + ชื่อตรง
-      const match = findEmployee(row, lookup);
-      const employee = match.by === "code" ? match.employee : null;
+        // เอาเฉพาะรหัสตรง + ชื่อตรง
+        const match = findEmployee(row, lookup);
+        const employee = match.by === "code" ? match.employee : null;
 
-        // ========================================
-        // ถ้าไม่พบรหัส
-        // ========================================
-        if (!employee) {
-
+        if (!employee?.id) {
           notFoundCount++;
-
-        notFoundEmployees.push(
-          `${employeeCode} | ${row.title ?? ""}${row.first_name ?? ""} ${row.last_name ?? ""}` +
-            (match.warning ? ` | ${match.warning}` : "")
-        );
-
+          notFoundEmployees.push(
+            `${employeeCode} | ${row.title ?? ""}${row.first_name ?? ""} ${row.last_name ?? ""}` +
+              (match.warning ? ` | ${match.warning}` : "")
+          );
           continue;
         }
 
-        // ========================================
-        // UPDATE คนเดิม
-        // ไม่ DELETE
-        // ========================================
-        const {
-          error,
-        } = await supabase
-          .from("employees")
-                    .update({
-
-            status:
-              "ลาออก",
-
-            resignation_date:
-              row.resignation_date,
-
+        updates.push({
+          id: employee.id,
+          code: employeeCode,
+          payload: {
+            status: "ลาออก",
+            resignation_date: row.resignation_date,
             remark: row.remark
               ? [employee.remark, row.remark].filter(Boolean).join(" | ")
               : employee.remark,
+            updated_at: new Date().toISOString(),
+          },
+        });
+      }
 
-            updated_at:
-              new Date().toISOString(),
+      // ==========================================
+      // อัปเดตทีละ 50 คนพร้อมกัน
+      // ==========================================
+      const batchSize = 50;
 
-          })
-          .eq(
-            "id",
-            employee.id
-          );
+      for (let i = 0; i < updates.length; i += batchSize) {
+        const batch = updates.slice(i, i + batchSize);
 
-        if (error) {
+        const results = await Promise.all(
+          batch.map((u) =>
+            supabase.from("employees").update(u.payload).eq("id", u.id)
+          )
+        );
 
-          throw new Error(
-            `อัปเดตพนักงาน ${employeeCode} ไม่สำเร็จ: ${error.message}`
-          );
+        results.forEach((r, idx) => {
+          if (r.error) {
+            throw new Error(
+              `อัปเดตพนักงาน ${batch[idx].code} ไม่สำเร็จ: ${r.error.message}`
+            );
+          }
+        });
 
-        }
-
-        updatedCount++;
-
+        updatedCount += batch.length;
       }
 
       // ==========================================
@@ -2359,7 +2352,7 @@ const handleImportOutToSupabase =
         notFoundEmployees.length > 0
       ) {
 
-        console.warn(
+              log(
           "ไม่พบพนักงานจากไฟล์แจ้งออก:",
           notFoundEmployees
         );
@@ -2476,7 +2469,7 @@ const handleClaimFileUpload = (
         (a, b) => b.score - a.score || b.rowCount - a.rowCount
       );
 
-      console.log("ชีตเคลม ให้คะแนน:", JSON.stringify(scored));
+      log("ชีตเคลม ให้คะแนน:", JSON.stringify(scored));
 
       const best = scored[0];
 
@@ -2490,7 +2483,7 @@ const handleClaimFileUpload = (
 
       const claimSheetName = best.name;
 
-      console.log("ชีตที่เลือก (เคลม):", JSON.stringify(claimSheetName));
+      log("ชีตที่เลือก (เคลม):", JSON.stringify(claimSheetName));
 
       const worksheet = workbook.Sheets[claimSheetName];
 
@@ -2499,23 +2492,23 @@ const handleClaimFileUpload = (
         defval: "",
       });
 
-      console.log("ข้อมูล Claims จาก Excel:", rows);
+      log("ข้อมูล Claims จาก Excel:", rows);
 
       if (rows.length < 2) {
         throw new Error(
           "ไฟล์รายงานเคลมไม่มีข้อมูล หรือรูปแบบไฟล์ไม่ถูกต้อง"
         );
       }
-      console.log("========== CLAIM ROW DEBUG ==========");
+      log("========== CLAIM ROW DEBUG ==========");
 
-console.log(
+log(
   rows[1].map((value: any, index: number) => ({
     column: index,
     value: value,
   }))
 );
 
-console.log("====================================");
+log("====================================");
 
 // ==================================================
 // Mapping รายงานเคลม
@@ -2598,12 +2591,12 @@ console.log("====================================");
     affiliation: String(row[16] ?? "").trim(),
   }));
 
-      console.log("Claims หลัง Mapping:", mappedClaims);
-      console.log(
+      log("Claims หลัง Mapping:", mappedClaims);
+      log(
   "========== CLAIM ID CARD DEBUG =========="
 );
 
-console.log(
+log(
   mappedClaims.slice(0, 20).map((claim) => ({
     ชื่อ: claim.employee_name,
     ความสัมพันธ์: claim.relationship,
@@ -2612,7 +2605,7 @@ console.log(
   }))
 );
 
-console.log(
+log(
   "========================================="
 );
 
@@ -2687,7 +2680,7 @@ const handleImportClaimsToSupabase = async () => {
         i + chunkSize
       );
 
-      console.log(
+      log(
         `กำลังบันทึก Claim ${
           i + 1
         } - ${
@@ -2718,18 +2711,18 @@ const handleImportClaimsToSupabase = async () => {
     // ==========================================
     // โหลด Claims ใหม่ทั้งหมดจาก Supabase
     // ==========================================
-    console.log(
+    log(
       "กำลังโหลด Claims ใหม่..."
     );
 
     const latestClaims =
       await loadAllClaims();
 
-    console.log(
+    log(
       "Claims ตัวอย่าง 10 รายการ:",
       latestClaims.slice(0, 10)
     );
-    console.log(
+    log(
       "โหลด Claims ใหม่สำเร็จ:",
       latestClaims.length
     );
@@ -2769,7 +2762,7 @@ const handleInsuranceFileUpload = (
 
   if (!file) return;
 
-  console.log("📄 ไฟล์ประกันส่งกลับ:", file.name);
+  log("📄 ไฟล์ประกันส่งกลับ:", file.name);
 
   setInsuranceFileName(file.name);
   setInsuranceRowCount(null);
@@ -2792,13 +2785,10 @@ const handleInsuranceFileUpload = (
         cellDates: true,
       });
 
-            const firstSheetName =
-        workbook.SheetNames.find(
-          (_name, index) =>
-            (workbook.Workbook?.Sheets?.[index]?.Hidden ?? 0) === 0
-        ) ?? workbook.SheetNames[0];
+       const firstSheetName = pickLatestSheet(workbook);
+       setInsuranceFileName(`${file.name} (ชีต: ${firstSheetName})`);
 
-      console.log("ชีตที่อ่าน (ประกันส่งกลับ):", JSON.stringify(firstSheetName));
+      log("ชีตที่อ่าน (ประกันส่งกลับ):", JSON.stringify(firstSheetName));
       const worksheet = workbook.Sheets[firstSheetName];
 
       const rows = XLSX.utils.sheet_to_json<any[]>(worksheet, {
@@ -2806,8 +2796,8 @@ const handleInsuranceFileUpload = (
         defval: "",
       });
 
-      console.log("========== ประกันส่งกลับ ==========");
-      console.log("ข้อมูลทั้งหมด:", rows);
+      log("========== ประกันส่งกลับ ==========");
+      log("ข้อมูลทั้งหมด:", rows);
 
 // ==========================================
 // แปลงข้อมูลไฟล์ประกันส่งกลับ
@@ -2831,13 +2821,13 @@ const dataRows = rows
     return code !== "" && (first !== "" || last !== "");
   });
 
-console.log(
+log(
   "จำนวนข้อมูลประกันส่งกลับ:",
   dataRows.length
 );
 
 
-console.log(
+log(
   "ตัวอย่างวันที่ (ประกันส่งกลับ):",
   JSON.stringify({
     textDates: dataRows.filter(
@@ -2940,7 +2930,7 @@ const mappedEmployees: Employee[] =
     };
   });
 
-console.log(
+log(
   "ข้อมูลประกันส่งกลับที่ Mapping แล้ว:",
   mappedEmployees
 );
@@ -2995,27 +2985,27 @@ mappedEmployees.forEach((insuranceEmployee) => {
   });
 });
 
-console.log(
+log(
   "========== ผลการจับคู่ =========="
 );
 
-console.log(
+log(
   "จับคู่ได้:",
   matched.length
 );
 
-console.log(
+log(
   "จับคู่ไม่ได้:",
   unmatched.length
 );
 
-console.log(
+log(
   "รายการที่จับคู่ไม่ได้:",
   unmatched
 );
 
 
-console.log(
+log(
   "ต้องตรวจ (เลขบัตรตรงแต่รหัสต่าง):",
   needCheck.length,
   JSON.stringify(
@@ -3035,7 +3025,7 @@ mappedEmployees.forEach((e) => {
   const id = normId(e.id_card);
   if (id) idCounts.set(id, (idCounts.get(id) ?? 0) + 1);
 });
-console.log(
+log(
   "เลขบัตรซ้ำกันในไฟล์ประกัน:",
   Array.from(idCounts.values()).filter((n) => n > 1).length
 );
@@ -3045,7 +3035,7 @@ const dupIds = Array.from(idCounts.entries())
   .filter(([, n]) => n > 1)
   .map(([id]) => id);
 
-console.log(
+log(
   "แถวที่เลขบัตรซ้ำ:",
   JSON.stringify(
     mappedEmployees
@@ -3073,7 +3063,7 @@ const countBy = (values: (string | number | null)[]) => {
 
 const effCount = countBy(matched.map((m) => m.effective_date));
 
-console.log(
+log(
   "วันที่มีผล (ที่จะบันทึก):",
   JSON.stringify({
     distinct: Object.keys(effCount).length,
@@ -3084,12 +3074,12 @@ console.log(
   })
 );
 
-console.log(
+log(
   "แผน (ที่จะบันทึก):",
   JSON.stringify(countBy(matched.map((m) => m.plan)))
 );
 
-console.log(
+log(
   "ไม่มีหมายเลขบัตรประกัน:",
   matched.filter((m) => !m.insurance_card_no).length
 );
@@ -3131,7 +3121,7 @@ for (const row of mappedEmployees) {
   }
 }
 
-console.log(
+log(
   "ประกันส่งกลับ ตรวจเทียบ:",
   JSON.stringify({
     total: mappedEmployees.length,
@@ -3143,7 +3133,7 @@ console.log(
   })
 );
 
-console.log(
+log(
   "ตัวอย่าง รหัสตรงแต่ชื่อต่าง:",
   JSON.stringify(
     cats.codeButNameDiffers
@@ -3152,7 +3142,7 @@ console.log(
   )
 );
 
-console.log(
+log(
   "ตัวอย่าง รหัสไม่เจอแต่เลขบัตรเจอ:",
   JSON.stringify(
     cats.idOnly
@@ -3161,7 +3151,7 @@ console.log(
   )
 );
 
-console.log(
+log(
   "ตัวอย่าง ไม่เจอเลย:",
   JSON.stringify(
     cats.notFound
@@ -3171,7 +3161,7 @@ console.log(
 );
 
 
-console.log(
+log(
   "รหัสตรงแต่ชื่อต่าง เทียบเลขบัตร (4 หลักท้าย ไฟล์/DB):",
   JSON.stringify(
     cats.codeButNameDiffers.map(([r, d]) => [
@@ -3190,12 +3180,12 @@ for (const row of mappedEmployees) {
   const s = String(row.status ?? "").trim() || "(ว่าง)";
   statusCount[s] = (statusCount[s] ?? 0) + 1;
 }
-console.log("ประกันส่งกลับ นับตามสถานะ (คอลัมน์ G):", JSON.stringify(statusCount));
+log("ประกันส่งกลับ นับตามสถานะ (คอลัมน์ G):", JSON.stringify(statusCount));
 
 const junkRows = cats.notFound.filter((r) => !r.first_name && !r.last_name);
 const realNotFound = cats.notFound.filter((r) => r.first_name || r.last_name);
 
-console.log(
+log(
   "ไม่เจอเลย แยกประเภท:",
   JSON.stringify({
     junkRows: junkRows.length,
@@ -3205,7 +3195,7 @@ console.log(
   })
 );
 
-console.log(
+log(
   "ตัวอย่าง รหัสตรงแต่ชื่อต่าง พร้อมสถานะ:",
   JSON.stringify(
     cats.codeButNameDiffers
@@ -3266,7 +3256,7 @@ const handleImportInsuranceToSupabase = async () => {
     const chunkSize = 100;
     let successCount = 0;
 
-    console.log(
+    log(
       "🚀 เริ่มบันทึกข้อมูลประกันส่งกลับ:",
       insuranceMatched.length,
       "รายการ"
@@ -3283,7 +3273,7 @@ const handleImportInsuranceToSupabase = async () => {
         ).values()
       );
 
-      console.log(
+      log(
         `💾 กำลังบันทึก ${Math.min(
           i + chunkSize,
           insuranceMatched.length
@@ -3313,7 +3303,7 @@ const handleImportInsuranceToSupabase = async () => {
       successCount += uniqueChunk.length;
     }
 
-    console.log(
+    log(
       "✅ บันทึกข้อมูลประกันส่งกลับสำเร็จ:",
       successCount,
       "รายการ"
@@ -3378,9 +3368,11 @@ const handleImportToSupabase = async () => {
       employee.last_name ?? ""
     ).trim();
 
-    const idCard = String(
+        const idCard = String(
       employee.id_card ?? ""
-    ).trim();
+    )
+      .trim()
+      .replace(/\D/g, "");
 
     return {
       ...employee,
@@ -3468,26 +3460,26 @@ throw new Error(
       );
 
 
-    console.log(
+    log(
       "================================="
     );
 
-    console.log(
+    log(
       "จำนวนจาก Excel:",
       employees.length
     );
 
-    console.log(
+    log(
       "จำนวนหลัง Clean:",
       cleanedEmployees.length
     );
 
-    console.log(
+    log(
       "จำนวนที่จะบันทึก:",
       uniqueEmployees.length
     );
 
-    console.log(
+    log(
       "================================="
     );
 
@@ -3499,7 +3491,7 @@ throw new Error(
 const currentEmployees =
   await loadAllEmployees();
 
-console.log(
+log(
   "📦 ข้อมูลเดิมใน Database:",
   currentEmployees.length,
   "รายการ"
@@ -3625,7 +3617,7 @@ const rowsToUpsert =
     };
   });
 
-console.log(
+log(
   "📦 จำนวนข้อมูลที่จะ Upsert:",
   rowsToUpsert.length
 );
@@ -3662,7 +3654,7 @@ const saveRows = async (
 await saveRows(rowsToUpdate, "upsert");
 await saveRows(rowsToInsert, "insert");
 
-console.log(
+log(
   "✅ บันทึกข้อมูลสำเร็จ:",
   totalImported,
   "รายการ"
@@ -3786,7 +3778,7 @@ try {
   type="file"
   accept=".xlsx,.xls"
   onChange={(e) => {
-    console.log("🟢 INPUT FILE ทำงานแล้ว");
+    log("🟢 INPUT FILE ทำงานแล้ว");
     handleFileUpload(e);
   }}
   className="hidden"
@@ -3976,13 +3968,13 @@ try {
     </div> 
 
     {/* มีอยู่แล้วในข้อมูลตั้งต้น */}
-    <div className="rounded-xl border border-white/10 bg-white/5 p-4">
+    <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
       
       <div className="text-xs text-gray-400">
         มีอยู่แล้วในข้อมูลตั้งต้น
       </div>
 
-      <div className="mt-1 text-2xl font-black text-white">
+      <div className="mt-1 text-2xl font-black text-slate-700">
         {inDuplicateCount?.toLocaleString() ?? 0} คน
       </div>
 
@@ -3993,7 +3985,7 @@ try {
             setInNameTab("existing");
             setShowInNames(true);
           }}
-          className="mt-3 text-sm font-medium text-white underline hover:text-slate-200"
+          className="mt-3 text-sm font-medium text-slate-600 underline hover:text-slate-800"
         >
           👀 ดูรายชื่อ
         </button>
@@ -4151,7 +4143,7 @@ try {
     <button
       type="button"
       onClick={() => {
-        console.log("🟢 CLICK แจ้งเข้า");
+        log("🟢 CLICK แจ้งเข้า");
         handleImportInToSupabase();
       }}
       disabled={isInImporting}
@@ -4891,7 +4883,7 @@ try {
   <p className="mt-1 text-sm text-slate-500">
     {employeeSearchTerm
       ? `พบ ${filteredEmployees.length.toLocaleString()} รายการ จากทั้งหมด ${employees.length.toLocaleString()} รายการ`
-      : `แสดงทั้งหมด ${employees.length.toLocaleString()} รายการ`}
+      : `แสดง ${Math.min(visibleCount, filteredEmployees.length).toLocaleString()} จากทั้งหมด ${employees.length.toLocaleString()} รายการ`}
     {" • "}
     มีข้อมูลเคลม{" "}
     {claims.length.toLocaleString()} รายการ
@@ -4981,7 +4973,7 @@ try {
           <tr className="border-t">
 
             <td
-              colSpan={14}
+              colSpan={15}
               className="px-6 py-10 text-center text-slate-400"
             >
               {isLoading
@@ -4993,13 +4985,19 @@ try {
 
         ) : (
 
-          filteredEmployees.slice(0, 300).map((employee, index) => {
+          filteredEmployees.slice(0, visibleCount).map((employee, index) => {
 
             // =========================
             // จำนวนวันที่มีประกัน
             // =========================
+            // ใช้วันที่มีผลจริงจากไฟล์ประกันส่งกลับก่อน
+            // ถ้ายังไม่มี ประมาณจากวันเริ่มงาน + 119 วัน
+            const effectiveForCalc =
+              employee.effective_date ??
+              calculateEffectiveDate(employee.employment_date);
+
             const days = calculateDays(
-              employee.effective_date,
+              effectiveForCalc,
               employee.resignation_date
             );
 
@@ -5035,43 +5033,45 @@ const claimSummary =
               >
 
                 {/* บริษัท */}
-                <td className="px-6 py-4">
+                <td className="px-4 py-4 text-center">
                   {employee.vendor || "-"}
                 </td>
 
                 {/* ลำดับ */}
-                <td className="px-6 py-4">
+                <td className="px-4 py-4 text-center">
                   {index + 1}
                 </td>
 
                 {/* ชื่อ */}
-                <td className="px-6 py-4">
+                <td className="px-4 py-4 text-left">
                   {employee.title}{" "}
                   {employee.first_name}{" "}
                   {employee.last_name}
                 </td>
 
                 {/* แผน */}
-                <td className="px-6 py-4">
+                <td className="px-4 py-4 text-center">
                   {employee.plan ?? "-"}
                 </td>
 
-                <td>
+                {/* ประเภทปี */}
+                <td className="px-4 py-4 text-center">
                   {employee.insurance_type || "-"}
                 </td>
 
                 {/* วันที่มีผล */}
-                <td className="px-6 py-4">
-                  {employee.effective_date || "-"}
+                <td className="px-4 py-4 text-center">
+                {employee.effective_date ||
+                (effectiveForCalc ? `${effectiveForCalc} (ประมาณ)` : "-")}
                 </td>
 
                 {/* วันที่ลาออก */}
-                <td className="px-6 py-4">
+                <td className="px-4 py-4 text-center">
                   {employee.resignation_date || "-"}
                 </td>
 
                 {/* สถานะ */}
-                <td className="px-6 py-4">
+                <td className="px-4 py-4 text-center">
 
                   {employee.status === "ลาออก" ? (
                     <span className="font-medium text-red-500">
@@ -5086,41 +5086,41 @@ const claimSummary =
                 </td>
 
                 {/* จำนวนวัน */}
-                <td className="px-6 py-4">
+                <td className="px-4 py-4 text-center">
                   {days.toLocaleString()} วัน
                 </td>
 
                 {/* ค่าเบี้ยต่อคน */}
-                <td className="px-6 py-4">
+                <td className="px-4 py-4 text-center">
                   {premium > 0
                     ? `${premium.toLocaleString()} บาท`
                     : "-"}
                 </td>
 
                 {/* ค่าเบี้ยต่อวัน */}
-                <td className="px-6 py-4">
+                <td className="px-4 py-4 text-center">
                   {dailyPremium > 0
                     ? `${dailyPremium.toFixed(2)} บาท`
                     : "-"}
                 </td>
 
                 {/* OPD */}
-                <td className="px-6 py-4">
+                <td className="px-4 py-4 text-center">
                   {claimSummary.opd.toLocaleString()} บาท
                 </td>
 
                 {/* IPD */}
-                <td className="px-6 py-4">
+                <td className="px-4 py-4 text-center">
                   {claimSummary.ipd.toLocaleString()} บาท
                 </td>
 
                 {/* หมายเลขบัตร */}
-                <td className="px-6 py-4">
+                <td className="px-4 py-4 text-center">
                   {employee.insurance_card_no || "-"}
                 </td>
 
                 {/* จำนวนครั้ง */}
-                <td className="px-6 py-4">
+                <td className="px-4 py-4 text-center">
                   {claimSummary.count}
                 </td>
               </tr>
@@ -5132,7 +5132,20 @@ const claimSummary =
         )}
 
       </tbody>
-    </table>
+        </table>
+
+    {filteredEmployees.length > visibleCount && (
+      <div className="border-t p-4 text-center">
+        <button
+          type="button"
+          onClick={() => setVisibleCount((c) => c + 300)}
+          className="rounded-xl border border-slate-200 bg-white px-5 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+        >
+          แสดงเพิ่ม (เหลืออีก{" "}
+          {(filteredEmployees.length - visibleCount).toLocaleString()} รายการ)
+        </button>
+      </div>
+    )}
   </div>
 </div>
 </div>
