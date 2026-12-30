@@ -485,18 +485,18 @@ const readInForm = (workbook: XLSX.WorkBook) => {
     };
   });
 
-  const valid = results.filter((r) => r.missing.length === 0);
+    const shown = results.filter((r) => r.hidden === 0);
+  const valid = shown.filter((r) => r.missing.length === 0);
 
   if (valid.length === 0) {
-    const best = [...results].sort((a, b) => a.missing.length - b.missing.length)[0];
+    const closest = [...shown].sort((a, b) => a.missing.length - b.missing.length)[0];
     throw new Error(
-      `ชีต ${best.sheet} หาหัวตารางไม่เจอ: ` +
-        best.missing.map((f) => `${f} (${IN_HEADERS[f].join(" / ")})`).join(", ")
+      `ชีต ${closest.sheet} หาหัวตารางไม่เจอ: ` +
+        closest.missing.map((f) => `${f} (${IN_HEADERS[f].join(" / ")})`).join(", ")
     );
   }
 
-  const visible = valid.filter((r) => r.hidden === 0);
-  const best = (visible.length ? visible : valid)
+  const best = valid
     .reverse()
     .sort((a, b) => sheetNameToTime(b.sheet) - sheetNameToTime(a.sheet))[0];
 
