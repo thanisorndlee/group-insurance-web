@@ -378,7 +378,7 @@ const IN_HEADERS = {
   dob: ["date of birth", "birth date", "วันเกิด", "วันเดือนปีเกิด"],
   fullName: ["ชื่อพนักงาน", "ชื่อ-สกุล", "ชื่อ-นามสกุล", "full name"],
   idCard: ["id card", "id card no", "เลขบัตรประชาชน", "หมายเลขบัตรประชาชน", "เลขที่บัตรประชาชน", "เลขประจำตัวประชาชน"],
-  startDate: ["employment date", "start date", "วันเริ่มงาน", "วันที่เริ่มงาน", "คำในExcelของคุณ"],
+  startDate: ["employment date", "start date", "วันเริ่มงาน", "วันที่เริ่มงาน"],
   plan: ["plan", "แผน", "แผนประกัน"],
   department: ["department", "แผนก", "ฝ่าย", "หน่วยงาน"],
   bankAccount: ["bank account", "account no", "เลขบัญชี", "เลขที่บัญชี"],
@@ -397,6 +397,36 @@ const headerMatches = (cell: unknown, field: InField) => {
   return String(cell ?? "")
     .split(/[\n\r/()*:]+/)
     .some((part) => names.includes(cleanHeader(part)));
+};
+// เดาคอลัมน์วันเริ่มงานจากข้อมูล (ตอบเฉพาะเมื่อมีคอลัมน์เดียวที่เข้าเงื่อนไข)
+const guessStartDate = (rows: any[][], used: (number | undefined)[]) => {
+  const people = rows.filter((r) =>
+    r.some((v) => String(v).replace(/[\s-]/g, "").match(/^\d{13}$/))
+  );
+  if (people.length === 0) return undefined;
+
+  const minYear = new Date().getFullYear() - 5;
+  const width = Math.max(...people.map((r) => r.length));
+  const found: number[] = [];
+
+  for (let c = 0; c < width; c++) {
+    if (used.includes(c)) continue;
+
+    const dates = people
+      .map((r) => r[c])
+      .filter(
+        (v) =>
+          v instanceof Date ||
+          /^\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{4}$/.test(String(v).trim())
+      )
+      .map((v) => formatExcelDate(v) ?? "");
+
+    const recent = dates.filter((d) => Number(d.slice(0, 4)) >= minYear);
+
+    if (recent.length >= people.length * 0.8) found.push(c);
+  }
+
+  return found.length === 1 ? found[0] : undefined;
 };
 
 const readInForm = (workbook: XLSX.WorkBook) => {
@@ -433,12 +463,17 @@ const readInForm = (workbook: XLSX.WorkBook) => {
         headerEnd = end;
       }
     }
-
+    let guessed: number | undefined;
+    if (cols.startDate === undefined) {
+      guessed = guessStartDate(rows.slice(headerEnd + 1), Object.values(cols));
+      if (guessed !== undefined) cols.startDate = guessed;
+    }
     return {
       sheet,
       rows,
       cols,
       headerEnd,
+      guessed,
       hidden: workbook.Workbook?.Sheets?.[index]?.Hidden ?? 0,
             missing: [
         ...(["code", "idCard", "startDate"] as InField[]).filter((f) => cols[f] === undefined),
@@ -482,8 +517,11 @@ const readInForm = (workbook: XLSX.WorkBook) => {
     sheet: best.sheet,
     records,
     notFound: fields.filter((f) => best.cols[f] === undefined),
+        guessedColumn:
+      best.guessed === undefined ? "" : XLSX.utils.encode_col(best.guessed),
   };
 };
+
 // =========================
 // ค่าเบี้ยประกันตามแผน
 // =========================
@@ -1409,6 +1447,11 @@ const handleInFileUpload = (
       const firstSheetName = form.sheet;
       setInFileName(`${file.name} (ชีต: ${firstSheetName})`);
 
+            if (form.guessedColumn) {
+        alert(
+          `ระบบเดาว่าวันเริ่มงานอยู่คอลัมน์ ${form.guessedColumn} กรุณาเช็กกับ Excel ก่อนกดบันทึก`
+        );
+      }
       if (form.notFound.length > 0) {
         setError(
           `ไม่พบคอลัมน์ (จะเป็นค่าว่าง): ${form.notFound
