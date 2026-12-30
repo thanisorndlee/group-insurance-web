@@ -376,10 +376,11 @@ const IN_HEADERS = {
   lastName: ["last name", "surname", "นามสกุล", "สกุล"],
   gender: ["gender", "sex", "เพศ"],
   dob: ["date of birth", "birth date", "วันเกิด", "วันเดือนปีเกิด"],
-  idCard: ["id card", "id card no", "เลขบัตรประชาชน", "เลขที่บัตรประชาชน", "เลขประจำตัวประชาชน"],
+  fullName: ["ชื่อพนักงาน", "ชื่อ-สกุล", "ชื่อ-นามสกุล", "full name"],
+  idCard: ["id card", "id card no", "เลขบัตรประชาชน", "หมายเลขบัตรประชาชน", "เลขที่บัตรประชาชน", "เลขประจำตัวประชาชน"],
   startDate: ["employment date", "start date", "วันเริ่มงาน", "วันที่เริ่มงาน"],
   plan: ["plan", "แผน", "แผนประกัน"],
-  department: ["department", "แผนก", "ฝ่าย"],
+  department: ["department", "แผนก", "ฝ่าย", "หน่วยงาน"],
   bankAccount: ["bank account", "account no", "เลขบัญชี", "เลขที่บัญชี"],
   bankName: ["bank name", "bank", "ธนาคาร"],
   phone: ["phone", "tel", "เบอร์โทร", "เบอร์โทรศัพท์", "โทรศัพท์"],
@@ -387,7 +388,6 @@ const IN_HEADERS = {
 };
 
 type InField = keyof typeof IN_HEADERS;
-const IN_REQUIRED: InField[] = ["vendor", "code", "firstName", "lastName", "idCard", "startDate"];
 
 const cleanHeader = (v: unknown) =>
   String(v ?? "").toLowerCase().replace(/[\s._\-]/g, "");
@@ -440,7 +440,13 @@ const readInForm = (workbook: XLSX.WorkBook) => {
       cols,
       headerEnd,
       hidden: workbook.Workbook?.Sheets?.[index]?.Hidden ?? 0,
-      missing: IN_REQUIRED.filter((f) => cols[f] === undefined),
+            missing: [
+        ...(["code", "idCard", "startDate"] as InField[]).filter((f) => cols[f] === undefined),
+        ...(cols.fullName === undefined &&
+        (cols.firstName === undefined || cols.lastName === undefined)
+          ? (["fullName"] as InField[])
+          : []),
+      ],
     };
   });
 
@@ -469,7 +475,7 @@ const readInForm = (workbook: XLSX.WorkBook) => {
     .filter(
       (get) =>
         /\d/.test(String(get("code"))) && // ข้ามแถวหัวตารางซ้อน
-        String(get("firstName")).trim() + String(get("lastName")).trim() !== ""
+                String(get("fullName")).trim() + String(get("firstName")).trim() + String(get("lastName")).trim() !== ""
     );
 
   return {
@@ -1415,8 +1421,21 @@ const handleInFileUpload = (
         const text = (f: InField) => String(get(f)).trim();
         const vendor = text("vendor");
         const employeeCode = text("code").replace(/\s+/g, "").toUpperCase();
-        const firstName = text("firstName");
-        const lastName = text("lastName");
+                let title = text("title");
+        let firstName = text("firstName");
+        let lastName = text("lastName");
+
+        if (text("fullName")) {
+          let full = text("fullName");
+          const m = full.match(/^(นางสาว|นาง|นาย|น\.ส\.|Mrs\.?|Mr\.?|Miss|Ms\.)\s*/i);
+          if (m) {
+            title = title || m[1];
+            full = full.slice(m[0].length);
+          }
+          const [first, ...rest] = full.split(/\s+/);
+          firstName = first;
+          lastName = rest.join(" ");
+        }
         const idCard = text("idCard").replace(/\D/g, "");
 
         return {
@@ -1424,7 +1443,7 @@ const handleInFileUpload = (
           employee_code: employeeCode,
           vendor,
           branch: vendor,
-          title: text("title"),
+          title,
           first_name: firstName,
           last_name: lastName,
           gender: text("gender"),
