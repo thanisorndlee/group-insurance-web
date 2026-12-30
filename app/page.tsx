@@ -3773,6 +3773,15 @@ try {
           </p>
         </div>
 
+        {(error || successMessage) && (
+          <div className="sticky top-4 z-40 mb-6 rounded-xl border border-slate-200 bg-white p-4 shadow-lg">
+            {error && <p className="whitespace-pre-line text-red-500">{error}</p>}
+            {successMessage && (
+              <p className="font-medium text-green-600">✓ {successMessage}</p>
+            )}
+          </div>
+        )}
+        
         {/* =========================
             Import Initial Data
         ========================= */}
@@ -3849,21 +3858,6 @@ try {
       </>
     )}
   </button>
-)}
-
-
-
-              {/* Error */}
-              {error && (
-                <p className="mt-2 text-red-500">
-                  {error}
-                </p>
-              )}
-              {/* Success Message */}
-{successMessage && (
-  <p className="mt-2 font-medium text-green-600">
-    ✓ {successMessage}
-  </p>
 )}
 
             </div>
