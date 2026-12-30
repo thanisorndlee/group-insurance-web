@@ -367,6 +367,117 @@ const findSheet = (
     .reverse()
     .sort((a, b) => sheetNameToTime(b) - sheetNameToTime(a))[0];
 };
+// ชื่อหัวตารางที่ยอมรับ (เจอชื่อใหม่ให้เติมในนี้)
+const IN_HEADERS = {
+  vendor: ["vendor", "บริษัท", "สาขา", "branch"],
+  code: ["emp code", "employee code", "รหัสพนักงาน", "รหัส"],
+  title: ["title", "คำนำหน้า", "คำนำหน้าชื่อ"],
+  firstName: ["first name", "name", "ชื่อ"],
+  lastName: ["last name", "surname", "นามสกุล", "สกุล"],
+  gender: ["gender", "sex", "เพศ"],
+  dob: ["date of birth", "birth date", "วันเกิด", "วันเดือนปีเกิด"],
+  idCard: ["id card", "id card no", "เลขบัตรประชาชน", "เลขที่บัตรประชาชน", "เลขประจำตัวประชาชน"],
+  startDate: ["employment date", "start date", "วันเริ่มงาน", "วันที่เริ่มงาน"],
+  plan: ["plan", "แผน", "แผนประกัน"],
+  department: ["department", "แผนก", "ฝ่าย"],
+  bankAccount: ["bank account", "account no", "เลขบัญชี", "เลขที่บัญชี"],
+  bankName: ["bank name", "bank", "ธนาคาร"],
+  phone: ["phone", "tel", "เบอร์โทร", "เบอร์โทรศัพท์", "โทรศัพท์"],
+  remark: ["remark", "หมายเหตุ"],
+};
+
+type InField = keyof typeof IN_HEADERS;
+const IN_REQUIRED: InField[] = ["vendor", "code", "firstName", "lastName", "idCard", "startDate"];
+
+const cleanHeader = (v: unknown) =>
+  String(v ?? "").toLowerCase().replace(/[\s._\-]/g, "");
+
+const headerMatches = (cell: unknown, field: InField) => {
+  const names = IN_HEADERS[field].map(cleanHeader);
+  return String(cell ?? "")
+    .split(/[\n\r/()*:]+/)
+    .some((part) => names.includes(cleanHeader(part)));
+};
+
+const readInForm = (workbook: XLSX.WorkBook) => {
+  const fields = Object.keys(IN_HEADERS) as InField[];
+
+  const results = workbook.SheetNames.map((sheet, index) => {
+    const rows = XLSX.utils.sheet_to_json<any[]>(workbook.Sheets[sheet], {
+      header: 1,
+      defval: "",
+      range: 0,
+    });
+    let cols: Partial<Record<InField, number>> = {};
+    let headerEnd = 0;
+
+    for (let anchor = 0; anchor < Math.min(rows.length, 30); anchor++) {
+      if (!rows[anchor].some((c) => headerMatches(c, "code"))) continue;
+
+      const found: Partial<Record<InField, number>> = {};
+      let end = anchor;
+
+      for (let r = Math.max(anchor - 3, 0); r <= Math.min(anchor + 3, rows.length - 1); r++) {
+        rows[r].forEach((cell, c) => {
+          for (const f of fields) {
+            if (found[f] === undefined && headerMatches(cell, f)) {
+              found[f] = c;
+              end = Math.max(end, r);
+            }
+          }
+        });
+      }
+
+      if (Object.keys(found).length > Object.keys(cols).length) {
+        cols = found;
+        headerEnd = end;
+      }
+    }
+
+    return {
+      sheet,
+      rows,
+      cols,
+      headerEnd,
+      hidden: workbook.Workbook?.Sheets?.[index]?.Hidden ?? 0,
+      missing: IN_REQUIRED.filter((f) => cols[f] === undefined),
+    };
+  });
+
+  const valid = results.filter((r) => r.missing.length === 0);
+
+  if (valid.length === 0) {
+    const best = [...results].sort((a, b) => a.missing.length - b.missing.length)[0];
+    throw new Error(
+      `ชีต ${best.sheet} หาหัวตารางไม่เจอ: ` +
+        best.missing.map((f) => `${f} (${IN_HEADERS[f].join(" / ")})`).join(", ")
+    );
+  }
+
+  const visible = valid.filter((r) => r.hidden === 0);
+  const best = (visible.length ? visible : valid)
+    .reverse()
+    .sort((a, b) => sheetNameToTime(b.sheet) - sheetNameToTime(a.sheet))[0];
+
+  const records = best.rows
+    .slice(best.headerEnd + 1)
+    .map((row) => {
+      const get = (f: InField): any =>
+        best.cols[f] === undefined ? "" : row[best.cols[f]!] ?? "";
+      return get;
+    })
+    .filter(
+      (get) =>
+        /\d/.test(String(get("code"))) && // ข้ามแถวหัวตารางซ้อน
+        String(get("firstName")).trim() + String(get("lastName")).trim() !== ""
+    );
+
+  return {
+    sheet: best.sheet,
+    records,
+    notFound: fields.filter((f) => best.cols[f] === undefined),
+  };
+};
 // =========================
 // ค่าเบี้ยประกันตามแผน
 // =========================
@@ -669,10 +780,11 @@ const [inNewEmployees, setInNewEmployees] = useState<Employee[]>([]);
 
 const [inExistingEmployees, setInExistingEmployees] = useState<Employee[]>([]);
 const [inChanged, setInChanged] = useState<{ emp: Employee; db: Employee }[]>([]);
-  const [employeeSearchInput, setEmployeeSearchInput] = useState("");
-  const [employeeSearchTerm, setEmployeeSearchTerm] = useState("");
-  const [statusFilter, setStatusFilter] = useState("ทั้งหมด");
-    const [visibleCount, setVisibleCount] = useState(300);
+const [inNeedReview, setInNeedReview] = useState<{ emp: Employee; reason: string }[]>([]);
+const [employeeSearchInput, setEmployeeSearchInput] = useState("");
+const [employeeSearchTerm, setEmployeeSearchTerm] = useState("");
+const [statusFilter, setStatusFilter] = useState("ทั้งหมด");
+const [visibleCount, setVisibleCount] = useState(300);
   // =========================
 // สรุป Claims แบบรวดเร็ว
 // =========================
@@ -1263,6 +1375,7 @@ const handleInFileUpload = (
   setInFileName(file.name);
   setInChanged([]);
   setInRowCount(null);
+  setInNeedReview([]);
   setInPreview([]);
   setInNewCount(null);
   setInDuplicateCount(null);
@@ -1286,146 +1399,52 @@ const handleInFileUpload = (
         cellDates: true,
       });
 
-      const firstSheetName = findSheet(workbook, [[2, "Emp. Code"], [8, "ID CARD"]]);
+         const form = readInForm(workbook);
+      const firstSheetName = form.sheet;
       setInFileName(`${file.name} (ชีต: ${firstSheetName})`);
-      const worksheet = workbook.Sheets[firstSheetName];
 
-      const rows = XLSX.utils.sheet_to_json<any[]>(worksheet, {
-        header: 1,
-        defval: "",
+      if (form.notFound.length > 0) {
+        setError(
+          `ไม่พบคอลัมน์ (จะเป็นค่าว่าง): ${form.notFound
+            .map((f) => IN_HEADERS[f][0])
+            .join(", ")}`
+        );
+      }
+
+      const mappedEmployees: Employee[] = form.records.map((get) => {
+        const text = (f: InField) => String(get(f)).trim();
+        const vendor = text("vendor");
+        const employeeCode = text("code").replace(/\s+/g, "").toUpperCase();
+        const firstName = text("firstName");
+        const lastName = text("lastName");
+        const idCard = text("idCard").replace(/\D/g, "");
+
+        return {
+          employee_key: createEmployeeKey(vendor, employeeCode, firstName, lastName, idCard),
+          employee_code: employeeCode,
+          vendor,
+          branch: vendor,
+          title: text("title"),
+          first_name: firstName,
+          last_name: lastName,
+          gender: text("gender"),
+          date_of_birth: formatExcelDate(get("dob")),
+          id_card: idCard,
+          employment_date: formatExcelDate(get("startDate")),
+          effective_date: null,
+          plan: text("plan") ? Number(text("plan")) : null,
+          insurance_type: "",
+          department: text("department"),
+          bank_account: text("bankAccount"),
+          bank_name: text("bankName"),
+          phone: text("phone"),
+          remark: text("remark"),
+          resignation_date: null,
+          status: "มีผลประกัน",
+          insurance_card_no: "",
+          life_plan: "",
+        };
       });
-
-      log("========== ไฟล์แจ้งเข้า ==========");
-      log("ข้อมูลทั้งหมด:", rows);
-
- const dataRows = rows
-  .slice(9)
-  .filter((row) => {
-    const employeeCode = String(row[2] ?? "").trim();
-    const firstName = String(row[4] ?? "").trim();
-    const lastName = String(row[5] ?? "").trim();
-
-    return (
-      employeeCode !== "" &&
-      (firstName !== "" || lastName !== "")
-    );
-  });
-
-      log(
-        "จำนวนข้อมูลแจ้งเข้า:",
-        dataRows.length
-      );
-
-      const mappedEmployees: Employee[] =
-        dataRows.map((row) => {
-          const vendor = String(
-            row[1] ?? ""
-          ).trim();
-
-          const employeeCode = String(
-            row[2] ?? ""
-          )
-            .trim()
-            .replace(/\s+/g, "")
-            .toUpperCase();
-
-          const firstName = String(
-            row[4] ?? ""
-          ).trim();
-
-          const lastName = String(
-            row[5] ?? ""
-          ).trim();
-
-          const idCard = String(
-            row[8] ?? ""
-          )
-            .trim()
-            .replace(/\D/g, "");
-
-          const employmentDate =
-  formatExcelDate(row[9]);
-
-const effectiveDate: string | null = null;
-
-          return {
-            employee_key: createEmployeeKey(
-            vendor,
-            employeeCode,
-            firstName,
-            lastName,
-            idCard
-          ),
-
-            employee_code: employeeCode,
-
-            vendor,
-
-            branch: vendor,
-
-            title: String(
-              row[3] ?? ""
-            ).trim(),
-
-            first_name: firstName,
-
-            last_name: lastName,
-
-            gender: String(
-              row[6] ?? ""
-            ).trim(),
-
-            date_of_birth:
-              formatExcelDate(row[7]),
-
-            id_card: idCard,
-
-            employment_date:
-              employmentDate,
-
-            effective_date:
-              effectiveDate,
-
-            plan:
-              row[11] !== "" &&
-              row[11] !== null &&
-              row[11] !== undefined
-                ? Number(row[11])
-                : null,
-
-            insurance_type:
-            getInsuranceType(effectiveDate),
-
-            department: String(
-              row[12] ?? ""
-            ).trim(),
-
-            bank_account: String(
-              row[13] ?? ""
-            ).trim(),
-
-            bank_name: String(
-              row[14] ?? ""
-            ).trim(),
-
-            phone: String(
-              row[15] ?? ""
-            ).trim(),
-
-            remark: String(
-              row[17] ?? ""
-            ).trim(),
-
-            resignation_date: null,
-
-            status: "มีผลประกัน",
-
-            insurance_card_no: "",
-
-            life_plan: "",
-          };
-        });
-
       log(
         "ข้อมูลแจ้งเข้าที่ Mapping แล้ว:",
         mappedEmployees
@@ -1504,7 +1523,13 @@ for (const emp of mappedEmployees) {
     const codeChanged =
       normCode(hit.employee_code) !== normCode(emp.employee_code);
 
-    if (nameMatches && codeChanged) {
+  const rehired =
+  hit.status === "ลาออก" &&
+  !!hit.resignation_date &&
+  !!emp.employment_date &&
+  emp.employment_date > hit.resignation_date;
+
+if (nameMatches && (codeChanged || rehired)) {
       // เลขบัตรและชื่อตรง แต่รหัสพนักงานเปลี่ยน
       changedList.push({ emp, db: hit });
     } else {
@@ -1546,6 +1571,7 @@ log(
 
 setInNewEmployees(newEmployees);
 setInChanged(changedList);
+setInNeedReview(needReview);
 
 log(
   "รหัสเปลี่ยน:",
@@ -1688,18 +1714,20 @@ for (const item of inChanged) {
   const oldCode = normCode(fresh.employee_code);
   const newCode = normCode(item.emp.employee_code);
 
-  // รหัสในฐานข้อมูลเปลี่ยนไปแล้วหรือไม่ใช่รหัสที่เห็นตอนอัปโหลด ให้ข้าม
   if (oldCode !== normCode(item.db.employee_code)) continue;
-  if (!newCode || newCode === oldCode) continue;
+  if (!newCode) continue;
 
-  // รหัสใหม่ถูกใช้โดยคนอื่นอยู่แล้ว ให้ข้ามเพื่อกันข้อมูลชนกัน
+  const codeChanged = newCode !== oldCode;
+  const wasResigned = fresh.status === "ลาออก";
+
+  if (!codeChanged && !wasResigned) continue;
+
+  // เช็กรหัสชนเฉพาะกรณีเปลี่ยนรหัส
   const used = lookup.byCode.get(newCode);
-  if (used && used.id !== fresh.id) {
+  if (codeChanged && used && used.id !== fresh.id) {
     console.warn("ข้ามรหัสเปลี่ยน เพราะรหัสใหม่มีคนใช้แล้ว:", newCode);
     continue;
   }
-
-  const wasResigned = fresh.status === "ลาออก";
 
   const oldNote = `[รหัสเดิม ${oldCode}${
     fresh.resignation_date ? `, ลาออกเดิม ${fresh.resignation_date}` : ""
@@ -1717,7 +1745,12 @@ for (const item of inChanged) {
         fresh.id_card
       ),
       ...(wasResigned
-        ? { status: "มีผลประกัน", resignation_date: null }
+        ? {
+            status: "มีผลประกัน",
+            resignation_date: null,
+            employment_date:
+              item.emp.employment_date ?? fresh.employment_date,
+          }
         : {}),
       remark: `${fresh.remark ?? ""} ${oldNote}`.trim(),
       updated_at: new Date().toISOString(),
@@ -1726,11 +1759,11 @@ for (const item of inChanged) {
 
   if (error) {
     throw new Error(
-      `อัปเดตรหัสใหม่ ${oldCode} → ${newCode} ไม่สำเร็จ: ${error.message}`
+      `อัปเดตรหัส ${oldCode} → ${newCode} ไม่สำเร็จ: ${error.message}`
     );
   }
 
-  updatedChangedCount++;
+    updatedChangedCount++;
 }
 
 if (updatedChangedCount > 0) {
@@ -2787,6 +2820,8 @@ const handleInsuranceFileUpload = (
 
   setInsuranceFileName(file.name);
   setInsuranceRowCount(null);
+  setInsuranceMatched([]);
+  setInsuranceUnmatched([]);
   setIsInsuranceLoading(true);
   setError("");
   setSuccessMessage("");
@@ -2989,20 +3024,17 @@ mappedEmployees.forEach((insuranceEmployee) => {
     return;
   }
 
+    const effectiveDate =
+    insuranceEmployee.effective_date ?? masterEmployee.effective_date;
+
   matched.push({
     ...masterEmployee,
-
-    // วันที่มีผลประกันจริงจากไฟล์ประกันส่งกลับ
-    effective_date: insuranceEmployee.effective_date,
-
-    // ประเภทปีประกัน ดูจากวันที่มีผลจริง
-    insurance_type: getInsuranceType(insuranceEmployee.effective_date),
-
-    plan: insuranceEmployee.plan,
-
-    insurance_card_no: insuranceEmployee.insurance_card_no,
-
-    life_plan: insuranceEmployee.life_plan,
+    effective_date: effectiveDate,
+    insurance_type: getInsuranceType(effectiveDate),
+    plan: insuranceEmployee.plan || masterEmployee.plan,
+    insurance_card_no:
+      insuranceEmployee.insurance_card_no || masterEmployee.insurance_card_no,
+    life_plan: insuranceEmployee.life_plan || masterEmployee.life_plan,
   });
 });
 
@@ -3518,29 +3550,13 @@ log(
   "รายการ"
 );
 
-// สร้าง Map จาก employee_key
-const currentEmployeeMap =
-  new Map<string, Employee>();
-
-currentEmployees.forEach((employee) => {
-  if (employee.employee_key) {
-    currentEmployeeMap.set(
-      employee.employee_key,
-      employee
-    );
-  }
-});
+const lookup = buildLookup(currentEmployees);
 
 // เตรียมข้อมูลสำหรับ Upsert
 const rowsToUpsert =
   uniqueEmployees.map((employee) => {
 
-    const existingEmployee =
-      employee.employee_key
-        ? currentEmployeeMap.get(
-            employee.employee_key
-          )
-        : undefined;
+    const existingEmployee = lookup.byId.get(normId(employee.id_card));
 
     return {
       // ถ้ามีข้อมูลเดิม → ใช้ id เดิม
@@ -3600,7 +3616,7 @@ const rowsToUpsert =
         employee.phone,
 
       remark:
-        employee.remark,
+        existingEmployee?.remark || employee.remark,
 
             resignation_date:
         existingEmployee?.status === "ลาออก"
@@ -3781,7 +3797,7 @@ try {
             )}
           </div>
         )}
-        
+
         {/* =========================
             Import Initial Data
         ========================= */}
@@ -3844,7 +3860,7 @@ try {
   <button
     type="button"
     onClick={handleImportToSupabase}
-    disabled={false}
+    disabled={isImporting}
     className="mt-4 inline-flex items-center rounded-xl bg-green-600 px-5 py-3 font-medium text-white transition hover:bg-green-700 disabled:cursor-not-allowed disabled:opacity-70"
   >
     {isImporting ? (
@@ -4145,6 +4161,20 @@ try {
 
     </div>
 
+  </div>
+)}
+{!isInLoading && inNeedReview.length > 0 && (
+  <div className="mt-4 rounded-xl border border-amber-300 bg-amber-50 p-4">
+    <p className="font-medium text-amber-700">
+      ⚠️ ต้องตรวจสอบ {inNeedReview.length.toLocaleString()} คน
+    </p>
+    <ul className="mt-2 max-h-60 overflow-y-auto text-sm text-slate-700">
+      {inNeedReview.map(({ emp, reason }, i) => (
+        <li key={`${emp.employee_code}-${i}`} className="py-1">
+          {emp.employee_code} {emp.first_name} {emp.last_name}: {reason}
+        </li>
+      ))}
+    </ul>
   </div>
 )}
 {inSuccessMessage && (
@@ -4587,6 +4617,28 @@ try {
           </p>
 
         )}
+        {!isInsuranceLoading && insuranceRowCount !== null &&
+  insuranceRowCount > insuranceMatched.length && (
+  <div className="mt-4 rounded-xl border border-amber-300 bg-amber-50 p-4">
+    <p className="font-medium text-amber-700">
+      ⚠️ จะไม่ถูกบันทึก {(insuranceRowCount - insuranceMatched.length).toLocaleString()} รายการ
+    </p>
+    <ul className="mt-2 max-h-60 overflow-y-auto text-sm text-slate-700">
+      {/* คนที่ไม่อยู่ในรายการจับคู่ได้ */}
+      {insuranceUnmatched.map((e, i) => (
+        <li key={`${e.employee_code}-${i}`} className="py-1">
+          {e.employee_code} {e.first_name} {e.last_name}: ไม่พบเลขบัตรในระบบ
+        </li>
+      ))}
+    </ul>
+    {insuranceRowCount - insuranceMatched.length > insuranceUnmatched.length && (
+      <p className="mt-2 text-sm text-amber-700">
+        อีก {insuranceRowCount - insuranceMatched.length - insuranceUnmatched.length} รายการ
+        เลขบัตรตรงแต่รหัสพนักงานไม่ตรง
+      </p>
+    )}
+  </div>
+)}
         {/* ปุ่มบันทึกข้อมูลประกันส่งกลับ */}
 {insuranceMatched.length > 0 && (
   <button
