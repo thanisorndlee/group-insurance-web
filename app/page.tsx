@@ -378,7 +378,7 @@ const IN_HEADERS = {
   dob: ["date of birth", "birth date", "วันเกิด", "วันเดือนปีเกิด"],
   fullName: ["ชื่อพนักงาน", "ชื่อ-สกุล", "ชื่อ-นามสกุล", "full name"],
   idCard: ["id card", "id card no", "เลขบัตรประชาชน", "หมายเลขบัตรประชาชน", "เลขที่บัตรประชาชน", "เลขประจำตัวประชาชน"],
-  startDate: ["employment date", "start date", "วันเริ่มงาน", "วันที่เริ่มงาน"],
+  startDate: ["employment date", "start date", "วันเริ่มงาน", "วันที่เริ่มงาน", "คำในExcelของคุณ"],
   plan: ["plan", "แผน", "แผนประกัน"],
   department: ["department", "แผนก", "ฝ่าย", "หน่วยงาน"],
   bankAccount: ["bank account", "account no", "เลขบัญชี", "เลขที่บัญชี"],
