@@ -635,7 +635,7 @@ const findEmployee = (
 // สรุป Claims ต่อพนักงาน
 // ลองเลขบัตรก่อน ถ้าไม่เจอใช้ชื่อ (เฉพาะกรณีเจอคนเดียว)
 // =========================
-type ClaimSummary = { opd: number; ipd: number; count: number };
+type ClaimSummary = { opd: number; ipd: number; count: number; opdCount: number; ipdCount: number };
 
 const getClaimSummary = (claims: Claim[], employees: Employee[]) => {
   const byId = new Map<string, Employee>();
@@ -671,13 +671,18 @@ const getClaimSummary = (claims: Claim[], employees: Employee[]) => {
       continue;
     }
 
-    const cur = summary.get(emp.id) ?? { opd: 0, ipd: 0, count: 0 };
+        const cur = summary.get(emp.id) ?? { opd: 0, ipd: 0, count: 0, opdCount: 0, ipdCount: 0 };
     const type = String(claim.claim_type ?? "").toUpperCase();
     const paid = Number(claim.insurance_paid ?? 0);
 
-    if (type.includes("OPD") || type.includes("ผู้ป่วยนอก")) cur.opd += paid;
-    if (type.includes("IPD") || type.includes("ผู้ป่วยใน")) cur.ipd += paid;
-    cur.count += 1;
+        if (type.includes("OPD") || type.includes("ผู้ป่วยนอก")) {
+      cur.opd += paid;
+      cur.opdCount += 1;
+    }
+    if (type.includes("IPD") || type.includes("ผู้ป่วยใน")) {
+      cur.ipd += paid;
+      cur.ipdCount += 1;
+    }
 
     summary.set(emp.id, cur);
   }
@@ -5111,6 +5116,8 @@ const claimSummary =
     opd: 0,
     ipd: 0,
     count: 0,
+    opdCount: 0,
+    ipdCount: 0,
   };
             return (
 
@@ -5193,12 +5200,14 @@ const claimSummary =
 
                 {/* OPD */}
                 <td className="px-4 py-4 text-center">
-                  {claimSummary.opd.toLocaleString()} บาท
+                  <div>{claimSummary.opdCount} ครั้ง</div>
+                  <div className="text-xs text-slate-400">{claimSummary.opd.toLocaleString()} บาท</div>
                 </td>
 
                 {/* IPD */}
                 <td className="px-4 py-4 text-center">
-                  {claimSummary.ipd.toLocaleString()} บาท
+                                    <div>{claimSummary.ipdCount} ครั้ง</div>
+                  <div className="text-xs text-slate-400">{claimSummary.ipd.toLocaleString()} บาท</div>
                 </td>
 
                 {/* หมายเลขบัตร */}
